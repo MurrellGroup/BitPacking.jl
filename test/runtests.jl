@@ -322,7 +322,7 @@ bits(x) = x
         @test reshape(narrow, Val(1)) == vec(dense)
         @inferred reshape(narrow, 8, 12)
         @test_throws ArgumentError reshape(narrow, 4, 24)
-        @test_throws ArgumentError reshape(narrow, ())
+        @test_throws "needs at least one dimension" reshape(narrow, ())
         @test_throws DimensionMismatch reshape(narrow, 8, 5)
 
         column = view(narrow, :, 2, 1)
@@ -440,7 +440,7 @@ bits(x) = x
         @test IndexStyle(parent(columns)) isa IndexCartesian
         columns .= float4.((bits.(narrow[:, [1, 3]]) .+ cartesian) .& 0x0f)
         @test bits.(dest[:, [1, 3]]) == (bits.(f4[:, [1, 3]]) .+ dense[:, [1, 3]]) .& 0x0f
-        @test_throws ArgumentError NarrowArray{Float4_E2M1FN,2,16}(narrow)
+        @test_throws "must be divisible by 16, got 8" NarrowArray{Float4_E2M1FN,2,16}(narrow)
         bool_dest = NarrowArray{Bool}(falses(8, 3))
         bool_dest .= bits.(narrow) .> 0x07
         @test copy(bool_dest) == (bits.(f4) .> 0x07)
@@ -455,7 +455,7 @@ bits(x) = x
         @test packed isa NarrowMatrix{Float4_E2M1FN}
         @test bits.(packed) == dense .⊻ 0x0f
         @test_throws ArgumentError Narrow(Float4_E2M1FN).(float4.(rand(rng, UInt8, 3)))
-        @test_throws ArgumentError Narrow(Bool).(fill(true))
+        @test_throws "needs at least one dimension" Narrow(Bool).(fill(true))
 
         # in place without allocating, and inferred
         inplace!(d, x, y) = (d .= float4.(bits.(x) .⊻ y); d)
