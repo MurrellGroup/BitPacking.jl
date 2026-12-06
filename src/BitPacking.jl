@@ -110,5 +110,6 @@ end
 include("packing.jl")
 include("NArray.jl")
 include("NarrowArray.jl")
+include("broadcast.jl")
 
 end

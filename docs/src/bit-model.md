@@ -155,9 +155,22 @@ julia> (v .& v) isa BitPacking.SVector{8,Bool}
 true
 ```
 
-For a `NarrowArray`, `T.(x)` and `copy(x)` unpack into a dense array on the
-same backend, `Narrow(T).(x)` packs, and `dest .= x` packs into an existing
-`NarrowArray`, on the GPU as well.
+For a `NarrowArray`, `copy(x)` unpacks into a dense array on the same backend,
+`Narrow(T).(x)` packs, and `dest .= x` packs into an existing `NarrowArray`, on
+the GPU as well. Broadcasts work on whole chunks rather than on single values: a
+fused expression such as `dest .= f.(x, y)` into a `NarrowArray` unpacks each
+chunk of its `NarrowArray` arguments once, evaluates `f` on the values, and packs
+each chunk of the result, with no dense temporary in between.
+
+The result of a broadcast over a `NarrowArray` follows `BitArray`'s rule for
+`Bool`, generalized to any narrow element type: a result whose `bitwidth` is
+less than its slot in an array is packed. It needs dimension 1 to hold whole
+chunks of the result. Every chunk length of a `NarrowArray` argument divides
+dimension 1, so the arguments guarantee it when the lcm of their chunk lengths
+is a multiple of the result's, and the choice depends on types alone: `.!x` of a
+`NarrowArray{Bool}` is a `NarrowArray{Bool}`, while `x .> 0` of a 4-bit
+`NarrowArray`, whose length is only known to be even, is a dense `Bool` array.
+`Float32.(x)` is dense, and `T.(x)` for a narrow `T` stays packed.
 
 ## Interoperability
 
@@ -173,6 +186,28 @@ rather than `bitwidth`, and packs non-integer fields through
 `PackedStructs.pack`, so a narrow float type needs both overloaded. Its bytes
 are not interchangeable with BitPacking's.
 
+## Upgrading from 0.3
+
+- Broadcasts over a `NarrowArray` read and write whole chunks, on the backend of
+  its parent: on a GPU each is a single kernel. In 0.3 only `T.(x)`,
+  `Narrow(T).(x)` and broadcasts into a `NarrowArray` avoided reading values one
+  at a time.
+- A broadcast whose result element type is narrow returns a `NarrowArray`
+  when the chunk lengths of its `NarrowArray` arguments allow it (see
+  [Computing](#Computing)): `.!x` of a `NarrowArray{Bool}` is a
+  `NarrowArray{Bool}` rather than a `BitArray`, and `T.(x)` for a narrow `T`
+  stays packed. `copy(x)` unpacks, as before.
+- Other results are dense, and a `Bool` result that is not packed is an
+  `Array{Bool}`, not a `BitArray`.
+- `T.(x)` calls `T(v)` on each value, as broadcasting does in Base, where 0.3
+  converted. A type that only has a `convert` method needs `convert.(T, x)`.
+- `vec(x)`, `reshape(x, dims...)` and `view(x, :, ...)` return a `NarrowArray`
+  over the chunks, not a `ReshapedArray` or `SubArray`. `reshape` throws an
+  `ArgumentError` when the new first dimension would split chunks, as in
+  `reshape(x, 1, :)` of a `NarrowArray{Bool}`; reshape `copy(x)` instead.
+- A `NarrowArray` over an `Array` has `IndexLinear()`, so `eachindex(x)` gives
+  integers rather than `CartesianIndex`es.
+
 ## Upgrading from 0.2
 
 - `reinterpret(T, ::NArray)` returns an `NArray` with dimension 1 rescaled,
@@ -186,8 +221,9 @@ are not interchangeable with BitPacking's.
   rather than always of bytes, and storage whose bit count rounds up to such a
   size is that unsigned integer: `NVector{Bool,9}` stores a `UInt16`.
 - `reinterpret(T, ::NarrowArray)` works for any width `T`.
-- `copy(x)` and `T.(x)` on a `NarrowArray` return a plain array, not a
-  `ReinterpretArray` over an array of `SVector` chunks.
+- `copy(x)` on a `NarrowArray`, and broadcasts with a dense result such as
+  `Float32.(x)`, return a plain array, not a `ReinterpretArray` over an array of
+  `SVector` chunks.
 - `NarrowArray` has `setindex!`, and `NarrowArray{T}(undef, dims...)`.
 - `NarrowTuple`, `@NarrowTuple`, `Pad`, `ZeroPad` and `OnePad` are removed; see
   PackedStructs.jl. The deprecated `Narrow{T}` forms, `Narrow{T}.(x)` and

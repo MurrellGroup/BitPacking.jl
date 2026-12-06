@@ -26,8 +26,9 @@ if TEST_CUTILE
     # something upstream keeps stable across releases.
     # CUDACore is a dependency of cuTile, so asking for it explicitly (to reach
     # `functional`, `CuArray` and `@cuda` in the device tests) costs nothing.
+    # JLArrays is for the main suite, which runs in this environment too.
     Pkg.add([PackageSpec(url="https://github.com/JuliaGPU/cuTile.jl", rev="main"),
-             PackageSpec(name="Microfloats"), PackageSpec(name="CUDACore")])
+             PackageSpec(name="CUDACore"), PackageSpec(name="JLArrays")])
 end
 
 using BitPacking
@@ -250,7 +251,7 @@ bits(x) = x
         f4_bytes = reinterpret(UInt8, f4_matrix)
         @test size(f4_bytes) == (1, 2)
         @test collect(f4_bytes) == UInt8[0x21 0x43]
-        f4_dense = Float4_E2M1FN.(f4_matrix)
+        f4_dense = copy(f4_matrix)
         @test f4_dense isa Matrix{Float4_E2M1FN}
         @test bits.(f4_dense) == UInt8[0x01 0x03; 0x02 0x04]
         bool_matrix = NarrowArray{Bool}(Bool[1 0; 0 1; 1 1; 0 0; 1 0; 0 1; 1 1; 0 0])
@@ -300,6 +301,169 @@ bits(x) = x
         f6[3, 2] = float6(0x3f)
         @test bits.(copy(f6)) == [0x01 0x05; 0x02 0x06; 0x03 0x3f; 0x04 0x08]
         @test collect(reinterpret(UInt8, f6))[:, 1] == UInt8[0x81, 0x30, 0x10]
+    end
+
+    @testset "NarrowArray chunk operations" begin
+        rng = Random.MersenneTwister(1)
+        dense = rand(rng, Bool, 16, 3, 2)
+        narrow = NarrowArray{Bool}(dense)
+
+        # element order is chunk order, so linear indexing follows the parent
+        @test IndexStyle(narrow) === IndexLinear()
+        @test all(narrow[i] == dense[i] for i in eachindex(dense))
+        @test IndexStyle(NarrowArray(view(parent(narrow), :, [1, 3], 1))) === IndexCartesian()
+
+        # whole chunks along dimension 1 stay packed, on the same memory for views
+        @test vec(narrow) isa NarrowVector{Bool}
+        @test vec(narrow) == vec(dense)
+        @test reshape(narrow, 8, 12) isa NarrowMatrix{Bool}
+        @test reshape(narrow, 8, 12) == reshape(dense, 8, 12)
+        @test reshape(narrow, :, 2) == reshape(dense, :, 2)
+        @test reshape(narrow, Val(1)) == vec(dense)
+        @inferred reshape(narrow, 8, 12)
+        @test_throws ArgumentError reshape(narrow, 4, 24)
+        @test_throws "needs at least one dimension" reshape(narrow, ())
+        @test_throws DimensionMismatch reshape(narrow, 8, 5)
+
+        column = view(narrow, :, 2, 1)
+        @test column isa NarrowVector{Bool}
+        @test column == dense[:, 2, 1]
+        @test view(narrow, :, CartesianIndex(2, 1)) == dense[:, 2, 1]
+        @test view(narrow, :) == vec(dense)
+        @inferred view(narrow, :, 2, 1)
+        column[3] = !column[3]
+        dense[3, 2, 1] = !dense[3, 2, 1]
+        @test narrow == dense
+        @test Base.mightalias(narrow, column)
+
+        @test narrow[:, 2:3, :] isa NarrowArray{Bool,3}
+        @test narrow[:, 2:3, :] == dense[:, 2:3, :]
+        @test narrow[:, 1, 2] isa NarrowVector{Bool}
+        @test narrow[:] == vec(dense)
+        # other indices along dimension 1 read the values
+        @test view(narrow, 2:5, 1, 1) == dense[2:5, 1, 1]
+        @test narrow[2:5, 1, 1] == dense[2:5, 1, 1]
+
+        dest = similar(narrow)
+        @test copyto!(dest, narrow) === dest
+        @test dest == dense
+        @test fill!(dest, 1) === dest
+        @test all(dest)
+
+        f6 = NarrowArray{Float6_E3M2FN}(float6.(UInt8.(1:8)))
+        fill!(f6, float6(0x2a))
+        @test bits.(copy(f6)) == fill(0x2a, 8)
+
+        # broadcasting a NarrowArray into itself unaliases it first
+        flip = NarrowArray{Bool}(Bool[1, 0, 1, 1, 0, 0, 1, 0])
+        flip .= .!flip
+        @test flip == Bool[0, 1, 0, 0, 1, 1, 0, 1]
+        # a source that overlaps the destination at other chunks is copied first
+        shifted = NarrowArray{Bool}(rand(Random.MersenneTwister(4), Bool, 8, 4))
+        expected = copy(shifted)
+        expected[:, 2:4] .= .!expected[:, 1:3]
+        view(shifted, :, 2:4) .= .!view(shifted, :, 1:3)
+        @test shifted == expected
+    end
+
+    @testset "NarrowArray broadcast" begin
+        rng = Random.MersenneTwister(2)
+        f4 = float4.(rand(rng, 0x00:0x0f, 8, 3))
+        narrow = NarrowArray{Float4_E2M1FN}(f4)
+        @test Broadcast.BroadcastStyle(typeof(narrow)) isa BitPacking.NarrowStyle
+
+        # dense results, fused with dense arrays, scalars and `Ref`s, including
+        # arrays that repeat along dimension 1
+        @test bits.(narrow) isa Matrix{UInt8}
+        @test bits.(narrow) == bits.(f4)
+        dense = rand(rng, 0x00:0x0f, 8, 3)
+        row = rand(rng, 0x00:0x0f, 1, 3)
+        column = rand(rng, 0x00:0x0f, 8)
+        @test bits.(narrow) .+ dense .* 0x02 == bits.(f4) .+ dense .* 0x02
+        @test bits.(narrow) .+ row .- column == bits.(f4) .+ row .- column
+        @test bits.(narrow) .+ Ref(0x01) == bits.(f4) .+ 0x01
+        @test bits.(narrow[:, 1]) .+ (1:8) == bits.(f4[:, 1]) .+ (1:8)
+        # tuples broadcast as values, element by element
+        steps = Tuple(UInt8.(1:8))
+        @test bits.(narrow[:, 1]) .+ steps == bits.(f4[:, 1]) .+ steps
+        @test bits.(narrow) .+ steps == bits.(f4) .+ steps
+        # arrays indexed by Cartesian indices, as arguments and destinations
+        cartesian = view(dense, :, [1, 3])
+        @test IndexStyle(cartesian) isa IndexCartesian
+        @test bits.(narrow[:, [1, 3]]) .+ cartesian == bits.(f4[:, [1, 3]]) .+ cartesian
+        sums = zeros(UInt8, 8, 3)
+        view(sums, :, [1, 3]) .= bits.(narrow[:, [1, 3]]) .+ cartesian
+        @test sums[:, [1, 3]] == bits.(f4[:, [1, 3]]) .+ dense[:, [1, 3]]
+        @test_throws DimensionMismatch bits.(narrow) .+ rand(rng, UInt8, 4)
+
+        # a NarrowArray with another chunk length is read value by value
+        wide = NarrowArray{Float4_E2M1FN,2,4}(f4)
+        @test bits.(narrow) .⊻ bits.(wide) == zeros(UInt8, 8, 3)
+        # a result type that is not concrete is widened as Base does
+        @test (x -> bits(x) > 0x07 ? 1 : 1.0).(narrow) == (x -> bits(x) > 0x07 ? 1 : 1.0).(f4)
+        # a narrow result is packed when the arguments' chunk length guarantees
+        # whole chunks of it, and dense otherwise, whatever the length
+        bools = NarrowArray{Bool}(rand(rng, Bool, 16, 3))
+        @test (.!bools) isa NarrowMatrix{Bool}
+        @test (.!bools) == .!copy(bools)
+        @test float4.(bools .* 0x03) isa NarrowMatrix{Float4_E2M1FN}
+        @test bits.(float4.(bools .* 0x03)) == copy(bools) .* 0x03
+        @test float4.(bits.(narrow) .⊻ 0x0f) isa NarrowMatrix{Float4_E2M1FN}
+        @test bits.(float4.(bits.(narrow) .⊻ 0x0f)) == bits.(f4) .⊻ 0x0f
+        @test (x -> bits(x) > 0x07).(narrow) isa Matrix{Bool}
+        @test (x -> bits(x) > 0x07).(narrow) == (x -> bits(x) > 0x07).(f4)
+        # the chunk lengths of all NarrowArray arguments count, not only the
+        # first one's, so the type of a result does not depend on their order
+        high(x) = bits(x) > 0x07
+        mixed = NarrowArray{Bool}(rand(rng, Bool, 8, 3))
+        @test high.(narrow) .& mixed isa NarrowMatrix{Bool}
+        @test mixed .& high.(narrow) isa NarrowMatrix{Bool}
+        @test high.(narrow) .& mixed == mixed .& high.(narrow) == high.(f4) .& copy(mixed)
+        high_and(x, y) = high.(x) .& y
+        @inferred high_and(narrow, mixed)
+        negate(x) = .!x
+        @inferred negate(bools)
+        above(x) = bits.(x) .> 0x07
+        @inferred above(narrow)
+
+        # into a NarrowArray, packing each chunk in place
+        dest = similar(narrow)
+        dest .= float4.(bits.(narrow) .⊻ dense)
+        @test bits.(dest) == bits.(f4) .⊻ dense
+        dest .= float4.(bits.(dest) .+ row)
+        @test bits.(dest) == ((bits.(f4) .⊻ dense) .+ row) .& 0x0f
+        dest .= narrow
+        @test dest == narrow
+        dest .= float4.(bits.(narrow) .⊻ steps)
+        @test bits.(dest) == bits.(f4) .⊻ steps
+        columns = NarrowArray(view(parent(dest), :, [1, 3]))
+        @test IndexStyle(parent(columns)) isa IndexCartesian
+        columns .= float4.((bits.(narrow[:, [1, 3]]) .+ cartesian) .& 0x0f)
+        @test bits.(dest[:, [1, 3]]) == (bits.(f4[:, [1, 3]]) .+ dense[:, [1, 3]]) .& 0x0f
+        @test_throws "must be divisible by 16, got 8" NarrowArray{Float4_E2M1FN,2,16}(narrow)
+        bool_dest = NarrowArray{Bool}(falses(8, 3))
+        bool_dest .= bits.(narrow) .> 0x07
+        @test copy(bool_dest) == (bits.(f4) .> 0x07)
+
+        # a dense destination that is also an argument
+        acc = UInt8.(dense)
+        acc .= acc .+ bits.(narrow)
+        @test acc == dense .+ bits.(f4)
+
+        # `Narrow(T)` packs a fused expression straight into a new NarrowArray
+        packed = Narrow(Float4_E2M1FN).(float4.(dense .⊻ 0x0f))
+        @test packed isa NarrowMatrix{Float4_E2M1FN}
+        @test bits.(packed) == dense .⊻ 0x0f
+        @test_throws ArgumentError Narrow(Float4_E2M1FN).(float4.(rand(rng, UInt8, 3)))
+        @test_throws "needs at least one dimension" Narrow(Bool).(fill(true))
+
+        # in place without allocating, and inferred
+        inplace!(d, x, y) = (d .= float4.(bits.(x) .⊻ y); d)
+        inplace!(dest, narrow, dense)
+        @test (@allocated inplace!(dest, narrow, dense)) == 0
+        @inferred inplace!(dest, narrow, dense)
+        unpack(x, y) = bits.(x) .+ y
+        @inferred unpack(narrow, dense)
     end
 
     @testset "Narrow" begin
@@ -385,6 +549,13 @@ bits(x) = x
     include("widths.jl")
 
     isdefined(Core, :bitsizeof) && include("unused_bits.jl")
+
+    # JLArrays needs LLVM.jl, which does not yet precompile on prerelease Julia
+    if isempty(VERSION.prerelease)
+        include("jlarrays.jl")
+    else
+        @info "skipping the JLArrays tests on prerelease Julia $VERSION"
+    end
 
     # A variable that a closure captures and that is reassigned is boxed, which
     # costs speed on the CPU and does not compile in GPU code.
