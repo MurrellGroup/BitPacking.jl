@@ -322,6 +322,7 @@ bits(x) = x
         @test reshape(narrow, Val(1)) == vec(dense)
         @inferred reshape(narrow, 8, 12)
         @test_throws ArgumentError reshape(narrow, 4, 24)
+        @test_throws ArgumentError reshape(narrow, ())
         @test_throws DimensionMismatch reshape(narrow, 8, 5)
 
         column = view(narrow, :, 2, 1)
@@ -383,7 +384,16 @@ bits(x) = x
         @test bits.(narrow) .+ Ref(0x01) == bits.(f4) .+ 0x01
         @test bits.(narrow[:, 1]) .+ (1:8) == bits.(f4[:, 1]) .+ (1:8)
         # tuples broadcast as values, element by element
-        @test bits.(narrow[1:4, 1]) .+ (1, 2, 3, 4) == bits.(f4[1:4, 1]) .+ (1, 2, 3, 4)
+        steps = Tuple(UInt8.(1:8))
+        @test bits.(narrow[:, 1]) .+ steps == bits.(f4[:, 1]) .+ steps
+        @test bits.(narrow) .+ steps == bits.(f4) .+ steps
+        # arrays indexed by Cartesian indices, as arguments and destinations
+        cartesian = view(dense, :, [1, 3])
+        @test IndexStyle(cartesian) isa IndexCartesian
+        @test bits.(narrow[:, [1, 3]]) .+ cartesian == bits.(f4[:, [1, 3]]) .+ cartesian
+        sums = zeros(UInt8, 8, 3)
+        view(sums, :, [1, 3]) .= bits.(narrow[:, [1, 3]]) .+ cartesian
+        @test sums[:, [1, 3]] == bits.(f4[:, [1, 3]]) .+ dense[:, [1, 3]]
         @test_throws DimensionMismatch bits.(narrow) .+ rand(rng, UInt8, 4)
 
         # a NarrowArray with another chunk length is read value by value
@@ -424,6 +434,13 @@ bits(x) = x
         @test bits.(dest) == ((bits.(f4) .⊻ dense) .+ row) .& 0x0f
         dest .= narrow
         @test dest == narrow
+        dest .= float4.(bits.(narrow) .⊻ steps)
+        @test bits.(dest) == bits.(f4) .⊻ steps
+        columns = NarrowArray(view(parent(dest), :, [1, 3]))
+        @test IndexStyle(parent(columns)) isa IndexCartesian
+        columns .= float4.((bits.(narrow[:, [1, 3]]) .+ cartesian) .& 0x0f)
+        @test bits.(dest[:, [1, 3]]) == (bits.(f4[:, [1, 3]]) .+ dense[:, [1, 3]]) .& 0x0f
+        @test_throws ArgumentError NarrowArray{Float4_E2M1FN,2,16}(narrow)
         bool_dest = NarrowArray{Bool}(falses(8, 3))
         bool_dest .= bits.(narrow) .> 0x07
         @test copy(bool_dest) == (bits.(f4) .> 0x07)
@@ -438,6 +455,7 @@ bits(x) = x
         @test packed isa NarrowMatrix{Float4_E2M1FN}
         @test bits.(packed) == dense .⊻ 0x0f
         @test_throws ArgumentError Narrow(Float4_E2M1FN).(float4.(rand(rng, UInt8, 3)))
+        @test_throws ArgumentError Narrow(Bool).(fill(true))
 
         # in place without allocating, and inferred
         inplace!(d, x, y) = (d .= float4.(bits.(x) .⊻ y); d)
