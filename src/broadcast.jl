@@ -43,16 +43,33 @@ Base.similar(bc::Broadcasted{<:NarrowStyle}, ::Type{T}, dims) where T =
 # value bits are fewer than those of its slot in an array, such as `Bool` or a
 # 4-bit float, gives a NarrowArray, as `Bool` gives a `BitArray` in Base. That
 # needs dimension 1 to hold whole chunks of the result, which the arguments
-# guarantee only when their chunk length is a multiple of the result's: `Bool`
-# arguments (8) give a packed `Bool` result, but 4-bit arguments (2) give a dense
-# one, whatever their length, so that the type of the result depends on types
-# alone. Any other result is dense, as a plain `Array` rather than a `BitArray`
-# on the CPU, since a `BitArray` is written one bit at a time.
+# guarantee only when the lcm of their chunk lengths is a multiple of the
+# result's: `Bool` arguments (8) give a packed `Bool` result, but 4-bit arguments
+# (2) give a dense one, whatever their length, so that the type of the result
+# depends on types alone. Any other result is dense, as a plain `Array` rather
+# than a `BitArray` on the CPU, since a `BitArray` is written one bit at a time.
 @inline function Base.copy(bc::Broadcasted{<:NarrowStyle})
     ElType = Broadcast.combine_eltypes(bc.f, bc.args)
     Base.isconcretetype(ElType) || return copy(backend(bc))
-    return copyto!(result_array(bc, ElType, packs_result(ElType, first_chunk_length(bc))), bc)
+    return copyto!(result_array(bc, ElType, packs_result(ElType, whole_chunk_length(bc))), bc)
 end
+
+# A length that dimension 1 of the result is a multiple of, from the types of
+# the arguments: a NarrowArray argument with chunks of more than one value spans
+# dimension 1, so every chunk length divides it, and so does their lcm. Taking
+# all of them, not only the first, keeps the result type independent of the
+# order of the arguments.
+whole_chunk_length(args::Tuple{}) = nothing
+@inline whole_chunk_length(args::Tuple) =
+    lcm_chunk_length(whole_chunk_length(first(args)), whole_chunk_length(Base.tail(args)))
+whole_chunk_length(bc::Broadcasted) = whole_chunk_length(bc.args)
+whole_chunk_length(::NarrowArray{<:Any,<:Any,L}) where L = L
+whole_chunk_length(x) = nothing
+
+lcm_chunk_length(a, ::Nothing) = a
+lcm_chunk_length(::Nothing, b) = b
+lcm_chunk_length(::Nothing, ::Nothing) = nothing
+lcm_chunk_length(a::Int, b::Int) = lcm(a, b)
 
 is_narrow(::Type{R}) where R =
     isbitstype(R) && bitwidth(R) < 8 * Base.aligned_sizeof(R) && bitwidth(R) <= MAX_BITWIDTH

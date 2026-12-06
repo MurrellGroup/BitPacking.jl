@@ -50,6 +50,7 @@ copy(packed) == x               # true
 reinterpret(UInt8, packed)      # [0x55], a view of the packed bytes
 packed[2] = true                # repacks the chunk
 UInt8.(packed)                  # unpacks to a dense Vector{UInt8}
+.!packed                        # NarrowVector{Bool}: narrow results stay packed
 ```
 
 For packed records of mixed field types, see

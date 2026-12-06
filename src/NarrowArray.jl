@@ -44,11 +44,12 @@ parent, and `dest .= f.(x, y)` into a `NarrowArray` packs each chunk of results
 in place, without a dense temporary. On a GPU each is a single kernel. As
 `BitArray` does for `Bool`, a result whose element type is narrow (its
 [`bitwidth`](@ref) is less than its slot in an array) is a `NarrowArray`, when
-the chunk length of the `NarrowArray` arguments is a multiple of the result's:
-`.!x` of a `NarrowArray{Bool}` is a `NarrowArray{Bool}`. Other results are
-dense, so that the type of a result depends on types alone. `vec`, `reshape`, `view(x, :, ...)` and `x[:, ...]` keep whole
-chunks along dimension 1, so they stay packed, and `copyto!` and `fill!` work
-on the chunks.
+the chunk lengths of the `NarrowArray` arguments, which divide dimension 1, show
+that it holds whole chunks of the result: `.!x` of a `NarrowArray{Bool}` is a
+`NarrowArray{Bool}`. Other results are dense, so that the type of a result
+depends on types alone. `vec`, `reshape`, `view(x, :, ...)` and `x[:, ...]` keep
+whole chunks along dimension 1, so they stay packed, and `copyto!` and `fill!`
+work on the chunks.
 """
 struct NarrowArray{T,N,L,A<:AbstractArray{<:NVector{T,L},N}} <: AbstractArray{T,N}
     parent::A
@@ -277,6 +278,8 @@ function Base.reinterpret(::Type{T′}, arr::NarrowArray{S}) where {T′,S}
 end
 
 Base.copy(arr::NarrowArray{T}) where T = dense_values(T, arr)
+# Through the host, rather than value by value, for a GPU parent
+Base.Array{T,N}(arr::NarrowArray{<:Any,N}) where {T,N} = dense_values(T, Adapt.adapt(Array, arr))
 
 # Operations that act on whole chunks act on the parent. Element order is chunk
 # order, so anything that keeps whole chunks along dimension 1 is the same
@@ -386,3 +389,7 @@ function Base.print_array(io::IO, arr::NarrowArray)
         return @invoke Base.print_array(io::IO, host::AbstractArray)
     end
 end
+
+# The one-line form, as in `string(x)` and test failures, reads values one at a
+# time too
+Base.show(io::IO, arr::NarrowArray) = @invoke Base.show(io::IO, Adapt.adapt(Array, arr)::AbstractArray)

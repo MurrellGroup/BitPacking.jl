@@ -356,6 +356,12 @@ bits(x) = x
         flip = NarrowArray{Bool}(Bool[1, 0, 1, 1, 0, 0, 1, 0])
         flip .= .!flip
         @test flip == Bool[0, 1, 0, 0, 1, 1, 0, 1]
+        # a source that overlaps the destination at other chunks is copied first
+        shifted = NarrowArray{Bool}(rand(Random.MersenneTwister(4), Bool, 8, 4))
+        expected = copy(shifted)
+        expected[:, 2:4] .= .!expected[:, 1:3]
+        view(shifted, :, 2:4) .= .!view(shifted, :, 1:3)
+        @test shifted == expected
     end
 
     @testset "NarrowArray broadcast" begin
@@ -395,6 +401,15 @@ bits(x) = x
         @test bits.(float4.(bits.(narrow) .⊻ 0x0f)) == bits.(f4) .⊻ 0x0f
         @test (x -> bits(x) > 0x07).(narrow) isa Matrix{Bool}
         @test (x -> bits(x) > 0x07).(narrow) == (x -> bits(x) > 0x07).(f4)
+        # the chunk lengths of all NarrowArray arguments count, not only the
+        # first one's, so the type of a result does not depend on their order
+        high(x) = bits(x) > 0x07
+        mixed = NarrowArray{Bool}(rand(rng, Bool, 8, 3))
+        @test high.(narrow) .& mixed isa NarrowMatrix{Bool}
+        @test mixed .& high.(narrow) isa NarrowMatrix{Bool}
+        @test high.(narrow) .& mixed == mixed .& high.(narrow) == high.(f4) .& copy(mixed)
+        high_and(x, y) = high.(x) .& y
+        @inferred high_and(narrow, mixed)
         negate(x) = .!x
         @inferred negate(bools)
         above(x) = bits.(x) .> 0x07
@@ -515,6 +530,13 @@ bits(x) = x
     include("widths.jl")
 
     isdefined(Core, :bitsizeof) && include("unused_bits.jl")
+
+    # JLArrays needs LLVM.jl, which does not yet precompile on prerelease Julia
+    if isempty(VERSION.prerelease)
+        include("jlarrays.jl")
+    else
+        @info "skipping the JLArrays tests on prerelease Julia $VERSION"
+    end
 
     # A variable that a closure captures and that is reassigned is boxed, which
     # costs speed on the CPU and does not compile in GPU code.
