@@ -51,7 +51,10 @@ Base.similar(bc::Broadcasted{<:NarrowStyle}, ::Type{T}, dims) where T =
 @inline function Base.copy(bc::Broadcasted{<:NarrowStyle})
     ElType = Broadcast.combine_eltypes(bc.f, bc.args)
     Base.isconcretetype(ElType) || return copy(backend(bc))
-    return copyto!(result_array(bc, ElType, packs_result(ElType, whole_chunk_length(bc))), bc)
+    # `Val`, so that the choice is made by dispatch rather than by constant
+    # propagation, which Julia 1.11 does not carry into `result_array`
+    packed = Val(packs_result(ElType, whole_chunk_length(bc)))
+    return copyto!(result_array(bc, ElType, packed), bc)
 end
 
 # A length that dimension 1 of the result is a multiple of, from the types of
@@ -76,15 +79,14 @@ is_narrow(::Type{R}) where R =
 
 packs_result(::Type{R}, L) where R = L !== nothing && is_narrow(R) && L % pack_count(R) == 0
 
-function result_array(bc::Broadcasted, ::Type{R}, packed::Bool) where R
+function result_array(bc::Broadcasted, ::Type{R}, ::Val{true}) where R
     dims = axes(bc)
-    if packed
-        L = pack_count(R)
-        chunk_dims = (Base.OneTo(length(first(dims)) ÷ L), Base.tail(dims)...)
-        return NarrowArray(similar(backend(bc), narrow_chunk_type(R), chunk_dims))
-    end
-    backend_style(bc.style) isa Broadcast.DefaultArrayStyle && return similar(Array{R}, dims)
-    return similar(backend(bc), R, dims)
+    chunk_dims = (Base.OneTo(length(first(dims)) ÷ pack_count(R)), Base.tail(dims)...)
+    return NarrowArray(similar(backend(bc), narrow_chunk_type(R), chunk_dims))
+end
+function result_array(bc::Broadcasted, ::Type{R}, ::Val{false}) where R
+    backend_style(bc.style) isa Broadcast.DefaultArrayStyle && return similar(Array{R}, axes(bc))
+    return similar(backend(bc), R, axes(bc))
 end
 
 @inline function Base.copyto!(dest::AbstractArray, bc::Broadcasted{<:NarrowStyle})

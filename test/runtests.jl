@@ -26,8 +26,9 @@ if TEST_CUTILE
     # something upstream keeps stable across releases.
     # CUDACore is a dependency of cuTile, so asking for it explicitly (to reach
     # `functional`, `CuArray` and `@cuda` in the device tests) costs nothing.
+    # JLArrays is for the main suite, which runs in this environment too.
     Pkg.add([PackageSpec(url="https://github.com/JuliaGPU/cuTile.jl", rev="main"),
-             PackageSpec(name="Microfloats"), PackageSpec(name="CUDACore")])
+             PackageSpec(name="CUDACore"), PackageSpec(name="JLArrays")])
 end
 
 using BitPacking
