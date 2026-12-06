@@ -35,9 +35,16 @@ The input's first dimension must contain whole chunks. For example,
 `NarrowArray{T}(x)` converts values to `T` before packing when `eltype(x) != T`.
 `parent(x)` exposes the packed chunk array. `copy(x)` materializes the logical
 values, while `reinterpret(T, x)` reinterprets the whole logical bit buffer and
-rescales the leading dimension by `bitwidth`. Type broadcasts such as `T.(x)`
-convert packed chunks to dense logical `T` values. Display uses a host-adapted
-copy so GPU-backed parents do not print through scalar indexing.
+rescales the leading dimension by `bitwidth`. Display uses a host-adapted copy
+so GPU-backed parents do not print through scalar indexing.
+
+Broadcasts read and write whole chunks: `f.(x, y)` unpacks each chunk of `x`
+once, evaluates `f` on its values, and stores the results in a dense array on
+the backend of the parent, and `dest .= f.(x, y)` into a `NarrowArray` packs
+each chunk of results in place, without a dense temporary. On a GPU each is a
+single kernel. `vec`, `reshape`, `view(x, :, ...)` and `x[:, ...]` keep whole
+chunks along dimension 1, so they stay packed, and `copyto!` and `fill!` work
+on the chunks.
 """
 struct NarrowArray{T,N,L,A<:AbstractArray{<:NVector{T,L},N}} <: AbstractArray{T,N}
     parent::A
@@ -117,8 +124,8 @@ function dense_values(::Type{T}, arr::NarrowArray{<:Any,N,L}) where {T,N,L}
     dense = similar(chunks, T, size(arr))
     if dense isa Array && runs_match_array(T, Val(L))
         # A loop, not a broadcast: cuTile's compiler reaches this method through
-        # any `T.(x)` whose `x` it infers as `Any`, and on Julia 1.11 and 1.12 it
-        # never finishes inferring a broadcast into these runs
+        # any `copy(x)` whose `x` it infers as `Any`, and on Julia 1.11 and 1.12
+        # it never finishes inferring a broadcast into these runs
         # (JuliaGPU/cuTile.jl#358). The loop is also faster for matrices.
         GC.@preserve dense begin
             runs = array_runs(Val(L), dense)
@@ -162,8 +169,16 @@ NarrowArray{T,N,L}(::UndefInitializer, dims::Vararg{Integer,N}) where {T,N,L} =
 NarrowArray{T}(arr::NarrowArray{T}) where T = arr
 NarrowArray{T,N}(arr::NarrowArray{T,N}) where {T,N} = arr
 NarrowArray{T,N,L}(arr::NarrowArray{T,N,L}) where {T,N,L} = arr
-NarrowArray{T}(arr::NarrowArray) where T = NarrowArray{T}(T.(arr))
-NarrowArray{T,N,L}(arr::NarrowArray{S,N}) where {T,N,L,S} = NarrowArray{T,N,L}(T.(arr))
+NarrowArray{T}(arr::NarrowArray{<:Any,N}) where {T,N} = NarrowArray{T,N,pack_count(T)}(arr)
+# Repacks chunk by chunk, on the backend of the parent, converting each value
+function NarrowArray{T,N,L}(arr::NarrowArray{S,N}) where {T,N,L,S}
+    chunk_length = check_chunk_length(T, L)
+    size(arr, 1) % chunk_length == 0 ||
+        throw(ArgumentError("the first dimension of a NarrowArray{$T,$N,$L} input must be divisible by $chunk_length, got $(size(arr, 1))"))
+    chunk_dims = (size(arr, 1) ÷ chunk_length, Base.tail(size(arr))...)
+    dest = NarrowArray(similar(parent(arr), narrow_chunk_type(T, chunk_length), chunk_dims))
+    return dest .= arr
+end
 
 const NarrowVector{T,L,A<:AbstractVector{<:NVector{T,L}}} = NarrowArray{T,1,L,A}
 const NarrowMatrix{T,L,A<:AbstractMatrix{<:NVector{T,L}}} = NarrowArray{T,2,L,A}
@@ -178,14 +193,28 @@ inner_size(arr::NarrowArray{<:Any,N}) where N = ntuple(i -> inner_size(arr, i), 
 Base.size(arr::NarrowArray, i::Integer) = size(parent(arr), i) * size(eltype(parent(arr)), i)
 Base.size(arr::NarrowArray) = size(parent(arr)) .* inner_size(arr)
 
-Base.IndexStyle(::Type{<:NarrowArray}) = IndexCartesian()
+# Chunks run along dimension 1, which holds a whole number of them, so the
+# elements in linear order are the chunks in linear order, each read lane by
+# lane: element `i` is lane `(i - 1) % L + 1` of chunk `(i - 1) ÷ L + 1`. A
+# NarrowArray therefore indexes linearly exactly when its parent does.
+Base.IndexStyle(::Type{<:NarrowArray{<:Any,<:Any,<:Any,A}}) where A = IndexStyle(A)
+
 # The index of the chunk holding element `i`, and the element's index within it.
-# Chunks run along dimension 1, so only that dimension has an inner index.
-# The index is in bounds, so unsigned division is exact, and by a power-of-two
-# chunk length it is a shift and a mask.
+# Only dimension 1 has an inner index. The index is in bounds, so unsigned
+# division is exact, and by a power-of-two chunk length it is a shift and a mask.
 @inline function chunk_index(::NarrowArray{<:Any,N,L}, i::NTuple{N,Int}) where {N,L}
     outer, inner = divrem((first(i) - 1) % UInt, UInt(L))
     return ((outer % Int) + 1, Base.tail(i)...), (inner % Int) + 1
+end
+@inline function chunk_index(::NarrowArray{<:Any,<:Any,L}, i::Int) where L
+    outer, inner = divrem((i - 1) % UInt, UInt(L))
+    return (outer % Int) + 1, (inner % Int) + 1
+end
+
+Base.@propagate_inbounds function Base.getindex(arr::NarrowArray, i::Int)
+    @boundscheck checkbounds(arr, i)
+    outer, inner = chunk_index(arr, i)
+    return @inbounds parent(arr)[outer][inner]
 end
 
 Base.@propagate_inbounds function Base.getindex(arr::NarrowArray{T,N}, i::Vararg{Int,N}) where {T,N}
@@ -196,6 +225,14 @@ end
 
 # Writes one element by repacking its chunk. On a GPU parent this is scalar
 # indexing, as for any GPU array.
+Base.@propagate_inbounds function Base.setindex!(arr::NarrowArray{T}, x, i::Int) where T
+    @boundscheck checkbounds(arr, i)
+    outer, inner = chunk_index(arr, i)
+    chunks = parent(arr)
+    @inbounds chunks[outer] = Base.setindex(chunks[outer], convert(T, x), inner)
+    return arr
+end
+
 Base.@propagate_inbounds function Base.setindex!(arr::NarrowArray{T,N}, x, i::Vararg{Int,N}) where {T,N}
     @boundscheck checkbounds(arr, i...)
     outer, inner = chunk_index(arr, i)
@@ -203,6 +240,12 @@ Base.@propagate_inbounds function Base.setindex!(arr::NarrowArray{T,N}, x, i::Va
     @inbounds chunks[outer...] = Base.setindex(chunks[outer...], convert(T, x), inner)
     return arr
 end
+
+# For a vector the linear and the Cartesian index are the same
+Base.@propagate_inbounds Base.getindex(arr::NarrowVector, i::Int) =
+    @invoke Base.getindex(arr::NarrowArray, i::Int)
+Base.@propagate_inbounds Base.setindex!(arr::NarrowVector, x, i::Int) =
+    @invoke Base.setindex!(arr::NarrowArray, x, i::Int)
 
 function narrow_chunk_type(::Type{T}, L=pack_count(T)) where T
     chunk_length = check_chunk_length(T, L)
@@ -229,13 +272,44 @@ function Base.reinterpret(::Type{T′}, arr::NarrowArray{S}) where {T′,S}
     end
 end
 
-function Broadcast.broadcasted(::Type{T}, arr::NarrowArray) where T
-    isbitstype(T) || return Broadcast.Broadcasted(T, (arr,))
+Base.copy(arr::NarrowArray{T}) where T = dense_values(T, arr)
 
-    return dense_values(T, arr)
+# Operations that act on whole chunks act on the parent. Element order is chunk
+# order, so anything that keeps whole chunks along dimension 1 is the same
+# operation on the parent, and the result stays packed.
+
+Base.dataids(arr::NarrowArray) = Base.dataids(parent(arr))
+Base.unaliascopy(arr::NarrowArray) = NarrowArray(Base.unaliascopy(parent(arr)))
+
+# Like `similar`, `reshape` refuses a first dimension that would split chunks,
+# so that its result is always a NarrowArray. `vec` always keeps whole chunks.
+function Base.reshape(arr::NarrowArray{T,<:Any,L}, dims::Dims) where {T,L}
+    isempty(dims) &&
+        throw(ArgumentError("a NarrowArray{$T} needs at least one dimension to chunk along"))
+    prod(dims) == length(arr) ||
+        throw(DimensionMismatch("new dimensions $dims must be consistent with array length $(length(arr))"))
+    first(dims) % L == 0 ||
+        throw(ArgumentError("the first dimension of a NarrowArray{$T} with chunk length $L must be divisible by $L, got $(first(dims)); reshape(copy(arr), dims) reshapes the unpacked values"))
+    return NarrowArray(reshape(parent(arr), (first(dims) ÷ L, Base.tail(dims)...)))
 end
 
-Base.copy(arr::NarrowArray{T}) where T = dense_values(T, arr)
+# With all of dimension 1, an index into the elements selects the same chunks
+# as into the parent: the other dimensions match, and a single `:` reads both
+# in linear order.
+Base.view(arr::NarrowArray, ::Colon, I...) = NarrowArray(view(parent(arr), :, I...))
+Base.@propagate_inbounds Base.getindex(arr::NarrowArray, ::Colon, I...) =
+    NarrowArray(parent(arr)[:, I...])
+
+function Base.copyto!(dest::NarrowArray{T,<:Any,L}, src::NarrowArray{T,<:Any,L}) where {T,L}
+    copyto!(parent(dest), parent(src))
+    return dest
+end
+
+function Base.fill!(arr::NarrowArray{T,<:Any,L}, x) where {T,L}
+    value = convert(T, x)
+    fill!(parent(arr), eltype(parent(arr))(ntuple(_ -> value, Val(L))))
+    return arr
+end
 
 """
     Narrow(T)
@@ -270,19 +344,6 @@ struct Narrow{T} end
 
 Narrow(::Type{T}) where T = Narrow{T}()
 
-# `dest .= expr` evaluates the (fused) broadcast into a dense temporary of `T`
-# on the backend of `dest`, with the usual broadcast rules for its shape, then
-# packs it straight into the existing parent at `dest`'s own chunk length `L`.
-# This takes over `materialize!` rather than `copyto!`, because a GPU source
-# gives the broadcast a GPU style whose `copyto!` would write `dest` element by
-# element.
-function Broadcast.materialize!(dest::NarrowArray{T,N,L}, bc::Broadcast.Broadcasted) where {T,N,L}
-    dense = similar(parent(dest), T, size(dest))
-    dense .= bc
-    GC.@preserve dense parent(dest) .= NVector{T,L}.(dense_chunks(Val(L), dense))
-    return dest
-end
-
 # The dense forms delegate to the parent so the result follows its backend.
 Base.similar(arr::NarrowArray, T::Type, dims::Dims) = similar(parent(arr), T, dims)
 
@@ -306,11 +367,6 @@ end
 
 Base.similar(arr::AbstractArray, n::Narrow) = similar(arr, n, size(arr))
 Base.similar(arr::AbstractArray, n::Narrow, dims::Integer...) = similar(arr, n, map(Int, dims))
-
-# `Narrow(T).(x)` packs the (fused) broadcast `x` into a NarrowArray{T}. Routing
-# through the constructor reuses its vectorized, backend-generic packing, so the
-# result follows the backend of `x` rather than allocating a host `Array`.
-Broadcast.broadcasted(::Narrow{T}, x) where T = NarrowArray{T}(Broadcast.materialize(x))
 
 Base.reinterpret(::Narrow{T}, arr::AbstractArray) where T =
     NarrowArray(reinterpret(narrow_chunk_type(T), arr))

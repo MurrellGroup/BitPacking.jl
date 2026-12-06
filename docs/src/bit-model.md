@@ -157,7 +157,13 @@ true
 
 For a `NarrowArray`, `T.(x)` and `copy(x)` unpack into a dense array on the
 same backend, `Narrow(T).(x)` packs, and `dest .= x` packs into an existing
-`NarrowArray`, on the GPU as well.
+`NarrowArray`, on the GPU as well. Broadcasts work on whole chunks rather than
+on single values: a fused expression such as `dest .= f.(x, y)` into a
+`NarrowArray` unpacks each chunk of its `NarrowArray` arguments once, evaluates
+`f` on the values, and packs each chunk of the result, with no dense temporary
+in between.
+A dense result is still dense: to keep a narrow result packed, broadcast into a
+`NarrowArray`, or wrap the expression in `Narrow(T).(...)`.
 
 ## Interoperability
 

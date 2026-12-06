@@ -69,12 +69,12 @@ native6(x::UInt8) = Core.Intrinsics.trunc_int(NativeFloat6, x)
         @test narrow[3] === native4(0x03)
         @test copy(narrow) isa Vector{NativeFloat4}
         @test copy(narrow) == values
-        @test NativeFloat4.(narrow) == values
+        @test identity.(narrow) == values
 
         # GPU broadcasts need these to infer
         @test @inferred(NarrowArray{NativeFloat4}(values)) == narrow
         @test @inferred(copy(narrow)) == values
-        @test @inferred(broadcast(NativeFloat4, narrow)) == values
+        @test @inferred(broadcast(identity, narrow)) == values
 
         # bits on either side of the packing
         @test NarrowArray{NativeFloat4}(native4.(UInt8[0x01, 0x02, 0x03, 0x04])) == narrow

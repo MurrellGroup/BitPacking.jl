@@ -83,6 +83,11 @@ reference_integer(xs) = sum(
         @test size(narrow) == size(xs)
         @test copy(narrow) == xs
         @test all(narrow[i, j] === xs[i, j] for i in axes(xs, 1), j in axes(xs, 2))
+        # broadcasts read and write whole chunks
+        @test BitPacking.raw_bits.(narrow) == BitPacking.raw_bits.(xs)
+        repacked = similar(narrow)
+        repacked .= reverse(narrow; dims=2)
+        @test copy(repacked) == reverse(xs; dims=2)
         bytes = reinterpret(UInt8, narrow)
         @test size(bytes) == (3L * W ÷ 8, 2)
         @test storage_integer(Tuple(bytes[:, 1])) == reference_integer(xs[:, 1])
@@ -231,6 +236,8 @@ end
             narrow = NarrowArray{T}(xs)
             @test copy(narrow) == xs
             @test length(reinterpret(UInt8, narrow)) == 4W ÷ 8
+            @test all(identity.(narrow) .=== xs)
+            @test all(copy(identity.(narrow) .=== narrow))
         end
         rgb = RGB(0x01, 0x02, 0x03)
         @test raw_bits(rgb) === 0x00030201
