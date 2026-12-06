@@ -250,9 +250,7 @@ bits(x) = x
         f4_bytes = reinterpret(UInt8, f4_matrix)
         @test size(f4_bytes) == (1, 2)
         @test collect(f4_bytes) == UInt8[0x21 0x43]
-        # the stand-in has no constructors, so `Float4_E2M1FN.(x)` fails as it
-        # would for a dense array of it
-        f4_dense = identity.(f4_matrix)
+        f4_dense = copy(f4_matrix)
         @test f4_dense isa Matrix{Float4_E2M1FN}
         @test bits.(f4_dense) == UInt8[0x01 0x03; 0x02 0x04]
         bool_matrix = NarrowArray{Bool}(Bool[1 0; 0 1; 1 1; 0 0; 1 0; 0 1; 1 1; 0 0])
@@ -386,8 +384,21 @@ bits(x) = x
         @test bits.(narrow) .⊻ bits.(wide) == zeros(UInt8, 8, 3)
         # a result type that is not concrete is widened as Base does
         @test (x -> bits(x) > 0x07 ? 1 : 1.0).(narrow) == (x -> bits(x) > 0x07 ? 1 : 1.0).(f4)
-        # `Bool` results are a `BitArray`, as for dense arrays
-        @test (x -> bits(x) > 0x07).(narrow) isa BitMatrix
+        # a narrow result is packed when the arguments' chunk length guarantees
+        # whole chunks of it, and dense otherwise, whatever the length
+        bools = NarrowArray{Bool}(rand(rng, Bool, 16, 3))
+        @test (.!bools) isa NarrowMatrix{Bool}
+        @test (.!bools) == .!copy(bools)
+        @test float4.(bools .* 0x03) isa NarrowMatrix{Float4_E2M1FN}
+        @test bits.(float4.(bools .* 0x03)) == copy(bools) .* 0x03
+        @test float4.(bits.(narrow) .⊻ 0x0f) isa NarrowMatrix{Float4_E2M1FN}
+        @test bits.(float4.(bits.(narrow) .⊻ 0x0f)) == bits.(f4) .⊻ 0x0f
+        @test (x -> bits(x) > 0x07).(narrow) isa Matrix{Bool}
+        @test (x -> bits(x) > 0x07).(narrow) == (x -> bits(x) > 0x07).(f4)
+        negate(x) = .!x
+        @inferred negate(bools)
+        above(x) = bits.(x) .> 0x07
+        @inferred above(narrow)
 
         # into a NarrowArray, packing each chunk in place
         dest = similar(narrow)

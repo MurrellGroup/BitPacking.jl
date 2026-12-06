@@ -39,12 +39,35 @@ backend(bc::Broadcasted) = convert(Broadcasted{typeof(backend_style(bc.style))},
 Base.similar(bc::Broadcasted{<:NarrowStyle}, ::Type{T}, dims) where T =
     similar(backend(bc), T, dims)
 
-# Dense results, on the backend of the parents. Whether a narrow result type
-# should give a NarrowArray is left open: `Narrow(T).(x)` asks for one.
+# The result, on the backend of the parents. A narrow element type, one whose
+# value bits are fewer than those of its slot in an array, such as `Bool` or a
+# 4-bit float, gives a NarrowArray, as `Bool` gives a `BitArray` in Base. That
+# needs dimension 1 to hold whole chunks of the result, which the arguments
+# guarantee only when their chunk length is a multiple of the result's: `Bool`
+# arguments (8) give a packed `Bool` result, but 4-bit arguments (2) give a dense
+# one, whatever their length, so that the type of the result depends on types
+# alone. Any other result is dense, as a plain `Array` rather than a `BitArray`
+# on the CPU, since a `BitArray` is written one bit at a time.
 @inline function Base.copy(bc::Broadcasted{<:NarrowStyle})
     ElType = Broadcast.combine_eltypes(bc.f, bc.args)
     Base.isconcretetype(ElType) || return copy(backend(bc))
-    return copyto!(similar(backend(bc), ElType), bc)
+    return copyto!(result_array(bc, ElType, packs_result(ElType, first_chunk_length(bc))), bc)
+end
+
+is_narrow(::Type{R}) where R =
+    isbitstype(R) && bitwidth(R) < 8 * Base.aligned_sizeof(R) && bitwidth(R) <= MAX_BITWIDTH
+
+packs_result(::Type{R}, L) where R = L !== nothing && is_narrow(R) && L % pack_count(R) == 0
+
+function result_array(bc::Broadcasted, ::Type{R}, packed::Bool) where R
+    dims = axes(bc)
+    if packed
+        L = pack_count(R)
+        chunk_dims = (Base.OneTo(length(first(dims)) ÷ L), Base.tail(dims)...)
+        return NarrowArray(similar(backend(bc), narrow_chunk_type(R), chunk_dims))
+    end
+    backend_style(bc.style) isa Broadcast.DefaultArrayStyle && return similar(Array{R}, dims)
+    return similar(backend(bc), R, dims)
 end
 
 @inline function Base.copyto!(dest::AbstractArray, bc::Broadcasted{<:NarrowStyle})

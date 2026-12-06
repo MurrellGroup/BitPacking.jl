@@ -155,15 +155,21 @@ julia> (v .& v) isa BitPacking.SVector{8,Bool}
 true
 ```
 
-For a `NarrowArray`, `T.(x)` and `copy(x)` unpack into a dense array on the
-same backend, `Narrow(T).(x)` packs, and `dest .= x` packs into an existing
-`NarrowArray`, on the GPU as well. Broadcasts work on whole chunks rather than
-on single values: a fused expression such as `dest .= f.(x, y)` into a
-`NarrowArray` unpacks each chunk of its `NarrowArray` arguments once, evaluates
-`f` on the values, and packs each chunk of the result, with no dense temporary
-in between.
-A dense result is still dense: to keep a narrow result packed, broadcast into a
-`NarrowArray`, or wrap the expression in `Narrow(T).(...)`.
+For a `NarrowArray`, `copy(x)` unpacks into a dense array on the same backend,
+`Narrow(T).(x)` packs, and `dest .= x` packs into an existing `NarrowArray`, on
+the GPU as well. Broadcasts work on whole chunks rather than on single values: a
+fused expression such as `dest .= f.(x, y)` into a `NarrowArray` unpacks each
+chunk of its `NarrowArray` arguments once, evaluates `f` on the values, and packs
+each chunk of the result, with no dense temporary in between.
+
+The result of a broadcast over a `NarrowArray` follows `BitArray`'s rule for
+`Bool`, generalized to any narrow element type: a result whose `bitwidth` is
+less than its slot in an array is packed. It needs dimension 1 to hold whole
+chunks of the result, which the arguments guarantee when their chunk length is
+a multiple of the result's, so the choice depends on types alone: `.!x` of a
+`NarrowArray{Bool}` is a `NarrowArray{Bool}`, while `x .> 0` of a 4-bit
+`NarrowArray`, whose length is only known to be even, is a dense `Bool` array.
+`Float32.(x)` is dense, and `T.(x)` for a narrow `T` stays packed.
 
 ## Interoperability
 

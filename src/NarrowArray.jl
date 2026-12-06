@@ -39,10 +39,14 @@ rescales the leading dimension by `bitwidth`. Display uses a host-adapted copy
 so GPU-backed parents do not print through scalar indexing.
 
 Broadcasts read and write whole chunks: `f.(x, y)` unpacks each chunk of `x`
-once, evaluates `f` on its values, and stores the results in a dense array on
-the backend of the parent, and `dest .= f.(x, y)` into a `NarrowArray` packs
-each chunk of results in place, without a dense temporary. On a GPU each is a
-single kernel. `vec`, `reshape`, `view(x, :, ...)` and `x[:, ...]` keep whole
+once, evaluates `f` on its values, and stores the results on the backend of the
+parent, and `dest .= f.(x, y)` into a `NarrowArray` packs each chunk of results
+in place, without a dense temporary. On a GPU each is a single kernel. As
+`BitArray` does for `Bool`, a result whose element type is narrow (its
+[`bitwidth`](@ref) is less than its slot in an array) is a `NarrowArray`, when
+the chunk length of the `NarrowArray` arguments is a multiple of the result's:
+`.!x` of a `NarrowArray{Bool}` is a `NarrowArray{Bool}`. Other results are
+dense, so that the type of a result depends on types alone. `vec`, `reshape`, `view(x, :, ...)` and `x[:, ...]` keep whole
 chunks along dimension 1, so they stay packed, and `copyto!` and `fill!` work
 on the chunks.
 """
@@ -325,7 +329,10 @@ instance substitutes for a `Type` in array operations whose result is a
 | `similar`     | `similar(array, Narrow(T), dims)` | `similar(narr, T, dims)`     |
 
 For broadcast these are value conversions: `Narrow(T).(array)` packs values into
-a `NarrowArray{T}` and `T.(narr)` unpacks to dense `T` values. `reinterpret`
+a `NarrowArray{T}`, and `T.(narr)` converts them to dense `T` values when `T`
+fills its slot in an array (`Float32`), and to a `NarrowArray{T}` when it is
+narrow (see [`NarrowArray`](@ref)); `copy(narr)` always unpacks to a dense array.
+`reinterpret`
 never converts and never unpacks: `reinterpret(Narrow(T), data)` views the bytes
 or packed chunks of `data` as a `NarrowArray{T}`, and `reinterpret(T, narr)`
 views the packed bits of `narr` as `T`, which is a plain array when `T` fills
