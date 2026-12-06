@@ -74,7 +74,12 @@ narrow_tile_array(::Type{T}, sizes::Dims) where T =
         @test_throws ArgumentError narrow_tile_array(Float32, (8,))
     end
 
-    @testset "codegen" begin
+    # Printing Tile IR takes the `tileirdisasm` of a CUDA 13.4 or newer toolkit,
+    # which CUDA_Compiler_jll selects from the driver (JuliaGPU/cuTile.jl#362),
+    # so a host without a GPU, such as CI, has none.
+    ct.tileir_disassembler_available() ||
+        @info "no Tile IR disassembler: skipping the cuTile codegen tests"
+    ct.tileir_disassembler_available() && @testset "codegen" begin
         # `load` unpacks bytes into logical values and `store` packs them back,
         # so a copy kernel exercises both directions of the extension.
         function copy_kernel(X, Y)
