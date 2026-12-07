@@ -172,6 +172,16 @@ is a multiple of the result's, and the choice depends on types alone: `.!x` of a
 `NarrowArray`, whose length is only known to be even, is a dense `Bool` array.
 `Float32.(x)` is dense, and `T.(x)` for a narrow `T` stays packed.
 
+Reductions of a whole `NarrowArray` work on chunks too. `mapreduce(f, op, x, ys...)`,
+and `sum`, `maximum`, `any`, `all` and the others that go through it, evaluate `f`
+on each chunk's values as a broadcast does, fold them with `op`, and reduce over
+the chunks on the backend: a pairwise reduction on the CPU, a reduction kernel
+on a GPU, without indexing values one at a time. `any`, `all`, `count`, `==` and
+`isequal` take the same path, so like reductions of GPU arrays they read every
+value rather than stopping at the first that decides them. `count` and `==` of a
+`NarrowArray{Bool}` count and compare bits, as for a `BitArray`. A reduction
+along `dims` unpacks into a dense array on the backend and reduces that.
+
 ## Interoperability
 
 These consumers are known to share the LSB-first order: PTX `cvt` with packed

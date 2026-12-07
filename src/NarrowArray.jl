@@ -50,6 +50,13 @@ that it holds whole chunks of the result: `.!x` of a `NarrowArray{Bool}` is a
 depends on types alone. `vec`, `reshape`, `view(x, :, ...)` and `x[:, ...]` keep
 whole chunks along dimension 1, so they stay packed, and `copyto!` and `fill!`
 work on the chunks.
+
+Reductions of the whole array (`mapreduce`, `sum`, `maximum`, `any`, `all`,
+`count`, `==`, `isequal`) also read whole chunks, and reduce over the chunks on
+the backend of the parent. `count` and `==` of `Bool` values count and compare
+their bits, as for a `BitArray`. Like reductions of GPU arrays, `any`, `all` and
+`==` read every value rather than stopping at the first that decides them.
+Reductions along `dims` unpack into a dense array on the backend first.
 """
 struct NarrowArray{T,N,L,A<:AbstractArray{<:NVector{T,L},N}} <: AbstractArray{T,N}
     parent::A

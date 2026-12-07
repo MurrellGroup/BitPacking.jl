@@ -466,6 +466,75 @@ bits(x) = x
         @inferred unpack(narrow, dense)
     end
 
+    @testset "NarrowArray reductions" begin
+        rng = Random.MersenneTwister(5)
+        xs = rand(rng, Bool, 64, 5)
+        b = NarrowArray{Bool}(xs)
+        f4 = float4.(rand(rng, 0x00:0x0f, 64, 5))
+        narrow = NarrowArray{Float4_E2M1FN}(f4)
+        value(x) = Int(bits(x))
+
+        # whole arrays, chunk by chunk
+        @test count(b) === count(xs)
+        @test count(b; init=5) === count(xs; init=5)
+        @test count(!, b) === count(!, xs)
+        @test sum(b) === sum(xs)
+        @test sum(value, narrow) === sum(value, f4)
+        @test prod(x -> value(x) % 3 + 1, narrow) === prod(x -> value(x) % 3 + 1, f4)
+        @test maximum(value, narrow) === maximum(value, f4)
+        @test extrema(value, narrow) === extrema(value, f4)
+        @test reduce(+, value.(narrow)) === sum(value, f4)
+        @test mapreduce(value, +, narrow; init=100) === 100 + sum(value, f4)
+        @test any(b) === any(xs) && all(b) === all(xs)
+        @test any(x -> value(x) == 15, narrow) === any(x -> value(x) == 15, f4)
+        @test all(x -> value(x) < 16, narrow)
+        # several arrays of the same shape, packed or not
+        @test mapreduce((x, y) -> value(x) * y, +, narrow, b) === mapreduce((x, y) -> value(x) * y, +, f4, xs)
+        @test mapreduce((x, y) -> value(x) * y, +, narrow, xs) === mapreduce((x, y) -> value(x) * y, +, f4, xs)
+        # along dimensions, through a dense array on the backend
+        @test count(b; dims=2) == count(xs; dims=2)
+        @test sum(value, narrow; dims=1) == sum(value, f4; dims=1)
+        @test extrema(value, narrow; dims=2) == extrema(value, f4; dims=2)
+        @test any(b; dims=1) == any(xs; dims=1)
+        # chunks that do not span whole bytes, and parents that are not arrays
+        short = NarrowArray{Bool,2,16}(xs)
+        @test count(short) === count(xs) && short == xs && short == NarrowArray{Bool,2,16}(xs)
+        columns = NarrowArray(view(parent(b), :, [1, 3]))
+        @test count(columns) === count(xs[:, [1, 3]])
+        @test columns == NarrowArray{Bool}(xs[:, [1, 3]])
+
+        # equality, value by value, or by bits for `Bool`
+        @test (b == xs) === (xs == b) === (b == NarrowArray{Bool}(xs)) === true
+        @test (b == .!xs) === false
+        @test (b == xs[1:32, :]) === false
+        @test (narrow == f4) === (f4 == narrow) === (narrow == NarrowArray{Float4_E2M1FN,2,4}(f4)) === true
+        @test isequal(narrow, f4) && isequal(f4, narrow) && isequal(b, NarrowArray{Bool}(xs))
+        flipped = copy(xs)
+        flipped[end] = !flipped[end]
+        @test b != NarrowArray{Bool}(flipped) && !isequal(b, NarrowArray{Bool}(flipped))
+        # `missing` propagates as in Base, and other non-Bool predicates throw
+        maybe = Array{Union{Missing,Bool}}(xs)
+        maybe[1] = missing
+        @test (b == maybe) === missing
+        @test any(x -> missing, b) === missing
+        @test_throws TypeError any(x -> 1, b)
+
+        # empty arrays and arrays of other shapes take Base's path
+        empty = NarrowArray{Bool}(falses(0, 3))
+        @test count(empty) == 0 && sum(empty) == 0 && !any(empty) && all(empty)
+        @test empty == falses(0, 3)
+        # as for an empty `Matrix{Bool}`, whose error differs between Julia versions
+        thrown(f, x) = try f(x); nothing catch e; typeof(e) end
+        @test thrown(maximum, empty) === thrown(maximum, Array(empty)) !== nothing
+        @test mapreduce(&, +, NarrowArray{Bool}(xs[:, 1]), trues(64)) === count(xs[:, 1])
+
+        tally(x) = count(x)
+        @inferred tally(b)
+        @inferred sum(value, narrow)
+        @inferred b == xs
+        @inferred narrow == f4
+    end
+
     @testset "Narrow" begin
         values = Bool[1, 0, 1, 0, 1, 0, 1, 0]
 
