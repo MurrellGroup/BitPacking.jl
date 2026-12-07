@@ -491,11 +491,24 @@ bits(x) = x
         # several arrays of the same shape, packed or not
         @test mapreduce((x, y) -> value(x) * y, +, narrow, b) === mapreduce((x, y) -> value(x) * y, +, f4, xs)
         @test mapreduce((x, y) -> value(x) * y, +, narrow, xs) === mapreduce((x, y) -> value(x) * y, +, f4, xs)
-        # along dimensions, through a dense array on the backend
-        @test count(b; dims=2) == count(xs; dims=2)
-        @test sum(value, narrow; dims=1) == sum(value, f4; dims=1)
-        @test extrema(value, narrow; dims=2) == extrema(value, f4; dims=2)
-        @test any(b; dims=1) == any(xs; dims=1)
+        # along dimensions: over chunks when dimension 1 is reduced, else
+        # through a dense array on the backend
+        for dims in (1, 2, (1, 2), [1, 2], (1, 3), (2, 3))
+            @test count(b; dims) == count(xs; dims)
+            @test sum(b; dims) == sum(xs; dims) && typeof(sum(b; dims)) == typeof(sum(xs; dims))
+            @test any(b; dims) == any(xs; dims) && all(b; dims) == all(xs; dims)
+            @test sum(value, narrow; dims) == sum(value, f4; dims)
+            @test mapreduce(value, max, narrow; dims, init=3) == mapreduce(value, max, f4; dims, init=3)
+            @test extrema(value, narrow; dims) == extrema(value, f4; dims)
+            @test mapreduce((x, y) -> value(x) * y, +, narrow, xs; dims) == mapreduce((x, y) -> value(x) * y, +, f4, xs; dims)
+        end
+        # as in Base, an unknown `op` needs `init` along dimensions
+        @test mapreduce(value, (p, q) -> p + q, narrow; dims=1, init=0) == sum(value, f4; dims=1)
+        @test_throws MethodError mapreduce(value, (p, q) -> p + q, narrow; dims=1)
+        @test sum(NarrowArray(view(parent(b), :, [1, 3])); dims=1) == sum(xs[:, [1, 3]]; dims=1)
+        @inferred sum(b; dims=1)
+        @inferred sum(value, narrow; dims=2)
+        @inferred maximum(value, narrow; dims=(1, 2))
         # chunks that do not span whole bytes, and parents that are not arrays
         short = NarrowArray{Bool,2,16}(xs)
         @test count(short) === count(xs) && short == xs && short == NarrowArray{Bool,2,16}(xs)

@@ -56,7 +56,9 @@ Reductions of the whole array (`mapreduce`, `sum`, `maximum`, `any`, `all`,
 the backend of the parent. `count` and `==` of `Bool` values count and compare
 their bits, as for a `BitArray`. Like reductions of GPU arrays, `any`, `all` and
 `==` read every value rather than stopping at the first that decides them.
-Reductions along `dims` unpack into a dense array on the backend first.
+Reductions along `dims` that include dimension 1 fold the values of each
+chunk and reduce the chunks along `dims` on the backend; other reductions along
+`dims` unpack into a dense array on the backend first.
 
 `map(f, x, ys...)` over arrays of the same dimensionality is `f.(x, ys...)`,
 and so packed for narrow results, as `map` of a `BitArray` is. Unlike Base's

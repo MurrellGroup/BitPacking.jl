@@ -2,8 +2,10 @@
 # reduction of the whole array lowers `f` applied to the arguments as a
 # broadcast does, folds the `L` lanes of each chunk with `op`, and hands the
 # reduction over chunks to the backend: Base's pairwise reduction on the CPU,
-# a reduction kernel on a GPU. A reduction along `dims` maps into a dense array
-# on the backend first, and reduces that along `dims` there.
+# a reduction kernel on a GPU. A reduction along `dims` that include dimension
+# 1 folds the values of each chunk of the parent into one, and the backend
+# reduces the parent along `dims`; other reductions along `dims` unpack into a
+# dense array on the backend first, and reduce that along `dims` there.
 #
 # Base reduces element by element, which reads each chunk once per value, and
 # on a GPU indexes the parent one value at a time. `any`, `all`, `count`, `==`
@@ -33,7 +35,7 @@ function Base.mapreduce(f::F, op::Op, A::NarrowArray, Bs::AbstractArray...;
     # empty arrays, which have no chunks, take its path, unpacked
     (isempty(A) || !same_axes(axes(A), Bs)) &&
         return mapreduce_dense(f, op, (A, Bs...), dims, init)
-    dims isa Colon || return mapreduce_dense(f, op, (A, Bs...), dims, init)
+    dims isa Colon || return mapreduce_dims(f, op, A, Bs, dims, init)
     # vectors, which every backend reduces linearly, since the order of the
     # values is all that a reduction of the whole array keeps
     return mapreduce_chunks(f, op, map(vec, (A, Bs...)), init, chunk_length_val(A))
@@ -53,6 +55,53 @@ function mapreduce_chunks(f::F, op::Op, args::Tuple, init, ::Val{L}) where {F,Op
     folded = Broadcast.instantiate(Broadcasted(style, FoldLanes(lanes.f, op), lanes.args, chunk_axes))
     return reduce_backend(op, folded, init)
 end
+
+# `op` over `f` of the values of one chunk
+struct FoldChunk{F,Op}
+    f::F
+    op::Op
+end
+
+@inline (g::FoldChunk)(chunk) = fold(g.op, map(g.f, Tuple(chunk))...)
+
+Adapt.adapt_structure(to, g::FoldChunk) = FoldChunk(Adapt.adapt(to, g.f), Adapt.adapt(to, g.op))
+
+# Along `dims` that include dimension 1, each chunk lies in one slice of the
+# result, so its values fold into one, and the backend reduces the chunks with
+# `op` and `init` as it would reduce values. Base's `extrema` relies on its own
+# mapping reaching the backend, so it takes the dense path, as do reductions
+# that keep dimension 1, whose chunks span slices, and those of several arrays.
+mapreduce_dims(f::F, op::Op, A::NarrowArray, ::Tuple{}, dims, init) where {F,Op} =
+    1 in dims && !(f isa Base.ExtremaMap) ? mapreduce_parent(FoldChunk(f, op), op, parent(A), dims, init) :
+                                            mapreduce_dense(f, op, (A,), dims, init)
+mapreduce_dims(f::F, op::Op, A::NarrowArray, Bs::Tuple, dims, init) where {F,Op} =
+    mapreduce_dense(f, op, (A, Bs...), dims, init)
+
+function mapreduce_parent(g::G, op::Op, chunks::AbstractArray, dims, init) where {G,Op}
+    # Base starts a reduction along `dims` from `zero` of the element type,
+    # which for chunks would need `zero` of the narrow type, so on the CPU it
+    # reduces the folded values of the chunks, lazily
+    if Broadcast.BroadcastStyle(typeof(chunks)) isa Broadcast.DefaultArrayStyle
+        chunks = FoldedChunks(g, chunks)
+        g = identity
+    end
+    return init isa NoInit ? mapreduce(g, op, chunks; dims) : mapreduce(g, op, chunks; dims, init)
+end
+
+# `g` of each chunk, as an array of the values `g` returns
+struct FoldedChunks{R,N,G,A<:AbstractArray{<:Any,N}} <: AbstractArray{R,N}
+    g::G
+    chunks::A
+end
+
+FoldedChunks(g::G, chunks::AbstractArray{C,N}) where {G,C,N} =
+    FoldedChunks{Base.promote_op(g, C),N,G,typeof(chunks)}(g, chunks)
+
+Base.size(x::FoldedChunks) = size(x.chunks)
+Base.IndexStyle(::Type{<:FoldedChunks{<:Any,<:Any,<:Any,A}}) where A = IndexStyle(A)
+Base.@propagate_inbounds Base.getindex(x::FoldedChunks, i::Int) = x.g(x.chunks[i])
+Base.@propagate_inbounds Base.getindex(x::FoldedChunks{<:Any,N}, i::Vararg{Int,N}) where N =
+    x.g(x.chunks[i...])
 
 # A broadcast with at least one element, reduced by its backend. Base reduces
 # with `init` sequentially, so on the CPU it is applied once afterwards, as
