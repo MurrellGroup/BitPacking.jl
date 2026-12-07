@@ -86,6 +86,13 @@ uint24(x::UInt32) = Core.Intrinsics.trunc_int(JLUInt24, x)
     @test (narrow == JLArray(f4)) === (JLArray(f4) == narrow) === true
     @test isequal(narrow, NarrowArray{Float4_E2M1FN,2,4}(JLArray(f4)))
 
+    # `map` as a broadcast, on the backend
+    @test map(!, x) isa NarrowMatrix{Bool,8,<:JLArray}
+    @test host(map(&, x, NarrowArray{Bool}(JLArray(.!xs)))) == falses(size(xs))
+    @test host(map(v -> Int(bits(v)), narrow)) == Int.(bits.(f4))
+    map!(!, bool_dest, x)
+    @test host(bool_dest) == .!xs
+
     # elements whose conversions go through raw bits
     w = uint24.(rand(rng, UInt32, 8, 2))
     wide = NarrowArray{JLUInt24}(JLArray(w))

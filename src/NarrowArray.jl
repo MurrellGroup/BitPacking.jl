@@ -57,6 +57,12 @@ the backend of the parent. `count` and `==` of `Bool` values count and compare
 their bits, as for a `BitArray`. Like reductions of GPU arrays, `any`, `all` and
 `==` read every value rather than stopping at the first that decides them.
 Reductions along `dims` unpack into a dense array on the backend first.
+
+`map(f, x, ys...)` over arrays of the same dimensionality is `f.(x, ys...)`,
+and so packed for narrow results, as `map` of a `BitArray` is. Unlike Base's
+`map`, which truncates vectors of different lengths to the shortest, it throws
+a `DimensionMismatch` for arguments of different axes, since a truncated result
+could split chunks. `map!` into a `NarrowArray` broadcasts when all axes match.
 """
 struct NarrowArray{T,N,L,A<:AbstractArray{<:NVector{T,L},N}} <: AbstractArray{T,N}
     parent::A
