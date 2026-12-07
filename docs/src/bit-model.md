@@ -180,7 +180,11 @@ on a GPU, without indexing values one at a time. `any`, `all`, `count`, `==` and
 `isequal` take the same path, so like reductions of GPU arrays they read every
 value rather than stopping at the first that decides them. `count` and `==` of a
 `NarrowArray{Bool}` count and compare bits, as for a `BitArray`. A reduction
-along `dims` unpacks into a dense array on the backend and reduces that.
+along `dims` that include dimension 1, such as the maximum of each block in
+`maximum(abs, reshape(x, 32, :); dims=1)`, folds the values of each chunk the
+same way, and the backend reduces the chunks along `dims`, with `op` and `init`
+as it would reduce values. A reduction that keeps dimension 1, or of several
+arrays, unpacks into a dense array on the backend and reduces that.
 
 `map(f, x, ys...)` of arrays with the same number of dimensions is the broadcast
 `f.(x, ys...)`, with the same result type, so `map(!, x)` of a `NarrowArray{Bool}`
