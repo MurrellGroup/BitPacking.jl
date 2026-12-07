@@ -80,6 +80,9 @@ uint24(x::UInt32) = Core.Intrinsics.trunc_int(JLUInt24, x)
     @test any(x) === any(xs) && all(x) === all(xs)
     @test any(high, narrow) === any(high, f4)
     @test Array(count(x; dims=2)) == count(xs; dims=2)
+    @test Array(count(x; dims=1)) == count(xs; dims=1) && count(x; dims=1) isa JLArray
+    @test Array(sum(v -> Int(bits(v)), narrow; dims=1, init=4)) == sum(v -> Int(bits(v)), f4; dims=1, init=4)
+    @test Array(maximum(bits, narrow; dims=(1, 2))) == maximum(bits, f4; dims=(1, 2))
     @test Array(extrema(v -> bits(v), narrow; dims=1)) == extrema(bits, f4; dims=1)
     @test (x == NarrowArray{Bool}(JLArray(xs))) === true
     @test (x == .!x) === false
