@@ -182,6 +182,14 @@ value rather than stopping at the first that decides them. `count` and `==` of a
 `NarrowArray{Bool}` count and compare bits, as for a `BitArray`. A reduction
 along `dims` unpacks into a dense array on the backend and reduces that.
 
+`map(f, x, ys...)` of arrays with the same number of dimensions is the broadcast
+`f.(x, ys...)`, with the same result type, so `map(!, x)` of a `NarrowArray{Bool}`
+stays packed as for a `BitArray`. Base's `map` truncates vectors of different
+lengths to the shortest, and a truncated length may not hold whole chunks, so
+for a `NarrowArray` arguments of different axes are a `DimensionMismatch`, as
+they already are in Base for more than one dimension. Arguments with different
+numbers of dimensions keep Base's `map`, which zips them into a vector.
+
 ## Interoperability
 
 These consumers are known to share the LSB-first order: PTX `cvt` with packed

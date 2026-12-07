@@ -326,3 +326,30 @@ function unchunked_copyto!(dest::NarrowArray{T,N,L}, bc::Broadcasted) where {T,N
     GC.@preserve dense parent(dest) .= NVector{T,L}.(dense_chunks(Val(L), dense))
     return dest
 end
+
+# `map` over arrays of the same axes is a broadcast, and takes its chunks, its
+# result type and its backend. Base's `map` pairs values in iteration order and
+# truncates vectors to the shortest, which a packed result could not hold in
+# whole chunks, so arguments of other axes are a `DimensionMismatch`, as they
+# are in Base for more than one dimension. Arguments of other dimensionalities
+# keep Base's `map`, which zips them into a vector.
+function Base.map(f::F, A::NarrowArray{<:Any,N}, Bs::AbstractArray{<:Any,N}...) where {F,N}
+    for B in Bs
+        axes(B) == axes(A) || throw(DimensionMismatch(
+            "map over a NarrowArray needs arguments of the same axes, got $(axes(A)) and $(axes(B))"))
+    end
+    return broadcast(f, A, Bs...)
+end
+
+# With a `StaticArray` second, StaticArrays' `map`, whose result has a static size
+Base.map(f::F, A::NarrowArray, B::StaticArray, Cs::AbstractArray...) where F =
+    invoke(map, Tuple{F,AbstractArray,StaticArray,Vararg{AbstractArray}}, f, A, B, Cs...)
+
+# Into a NarrowArray, a broadcast when every axis matches, which also handles
+# arguments that share memory with `dest`, and Base's `map!` otherwise
+function Base.map!(f::F, dest::NarrowArray{<:Any,N}, A::AbstractArray{<:Any,N},
+                   Bs::AbstractArray{<:Any,N}...) where {F,N}
+    all(X -> axes(X) == axes(dest), (A, Bs...)) || return invoke(map!,
+        Tuple{Any,AbstractArray,AbstractArray,Vararg{AbstractArray}}, f, dest, A, Bs...)
+    return broadcast!(f, dest, A, Bs...)
+end

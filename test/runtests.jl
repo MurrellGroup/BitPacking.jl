@@ -527,6 +527,30 @@ bits(x) = x
         thrown(f, x) = try f(x); nothing catch e; typeof(e) end
         @test thrown(maximum, empty) === thrown(maximum, Array(empty)) !== nothing
         @test mapreduce(&, +, NarrowArray{Bool}(xs[:, 1]), trues(64)) === count(xs[:, 1])
+        @test mapreduce(&, +, NarrowArray{Bool}(xs[:, 1]), trues(72)) === count(xs[:, 1])
+        @test mapreduce(&, +, b, trues(320)) === count(xs)
+
+        # `map` of arrays of the same axes broadcasts, and keeps narrow results packed
+        @test map(&, b, NarrowArray{Bool}(.!xs)) isa NarrowMatrix{Bool}
+        @test map(&, b, NarrowArray{Bool}(.!xs)) == falses(64, 5)
+        @test map((x, y) -> value(x) + y, narrow, xs) == map((x, y) -> value(x) + y, f4, xs)
+        @test map(x -> value(x) % 2 == 1, narrow) == map(x -> value(x) % 2 == 1, f4)
+        @inferred map(!, b)
+        @test map(&, NarrowArray{Bool}(xs[1:8, 1]), BitPacking.SVector{8}(trues(8))) == xs[1:8, 1]
+        @inferred map((x, y) -> value(x) + y, narrow, xs)
+        @test_throws "needs arguments of the same axes" map(&, vec(b), trues(64))
+        @test_throws DimensionMismatch map(&, b, trues(64, 4))
+        # other dimensionalities zip in iteration order, as in Base
+        @test map(&, b, trues(320)) == vec(xs)
+        dest = NarrowArray{Bool}(falses(64, 5))
+        @test map!(!, dest, b) === dest && dest == .!xs
+        map!(!, dest, dest)
+        @test dest == xs
+        @test map!(&, dest, b, falses(64, 5)) == falses(64, 5)
+        # into a longer destination, as Base does
+        longer = NarrowArray{Bool}(falses(128))
+        map!(!, longer, NarrowArray{Bool}(xs[:, 1]))
+        @test longer[1:64] == .!xs[:, 1] && !any(longer[65:end])
 
         tally(x) = count(x)
         @inferred tally(b)

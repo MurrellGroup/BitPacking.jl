@@ -29,11 +29,10 @@ Adapt.adapt_structure(to, m::FoldLanes) = FoldLanes(Adapt.adapt(to, m.f), Adapt.
 # that a method only passes on
 function Base.mapreduce(f::F, op::Op, A::NarrowArray, Bs::AbstractArray...;
                         dims=:, init=NoInit()) where {F,Op}
-    # Base maps arrays of different shapes value by value, so they, and empty
-    # arrays, which have no chunks, take its path
+    # Base zips arrays of different shapes in iteration order, so they, and
+    # empty arrays, which have no chunks, take its path, unpacked
     (isempty(A) || !same_axes(axes(A), Bs)) &&
-        return invoke(mapreduce, Tuple{Any,Any,AbstractArray,Vararg{AbstractArray}},
-                      f, op, A, Bs...; dims, init)
+        return mapreduce_dense(f, op, (A, Bs...), dims, init)
     dims isa Colon || return mapreduce_dense(f, op, (A, Bs...), dims, init)
     # vectors, which every backend reduces linearly, since the order of the
     # values is all that a reduction of the whole array keeps
