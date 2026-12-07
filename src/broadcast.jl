@@ -167,14 +167,20 @@ end
 # The values of `data` along dimension 1 in runs of `L`, each read as `Lanes`
 # and written from them. Dimension 1 of `data` holds a whole number of runs, so
 # the runs in linear order are the elements in linear order.
-struct Runs{L,N,A<:AbstractArray} <: AbstractArray{Lanes{L},N}
+# The element type gives the type of the values, so that the type of what a
+# function of the lanes returns can be inferred, as backends that allocate an
+# accumulator from it do.
+struct Runs{L,N,A<:AbstractArray,E} <: AbstractArray{Lanes{L,<:NTuple{L,E}},N}
     data::A
 end
 
-Runs{L}(data::AbstractArray{<:Any,N}) where {L,N} = Runs{L,N,typeof(data)}(data)
+Runs{L}(data::AbstractArray{E,N}) where {L,E,N} = Runs{L,N,typeof(data),E}(data)
 
 Base.size(r::Runs{L}) where L = (size(r.data, 1) ÷ L, Base.tail(size(r.data))...)
 Base.IndexStyle(::Type{<:Runs{<:Any,<:Any,A}}) where A = IndexStyle(A)
+# The array read, which backends that search wrappers for the array with the
+# memory (as AcceleratedKernels' reductions do) follow
+Base.parent(r::Runs) = r.data
 Base.dataids(r::Runs) = Base.dataids(r.data)
 Base.unaliascopy(r::Runs{L}) where L = Runs{L}(Base.unaliascopy(r.data))
 Adapt.adapt_structure(to, r::Runs{L}) where L = Runs{L}(Adapt.adapt(to, r.data))

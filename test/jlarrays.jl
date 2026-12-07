@@ -72,6 +72,20 @@ uint24(x::UInt32) = Core.Intrinsics.trunc_int(JLUInt24, x)
     @test host(reshape(narrow, 8, 6)) == reshape(f4, 8, 6)
     @test host(view(narrow, :, 2:3)) == f4[:, 2:3]
 
+    # reductions, on the backend
+    @test count(x) === count(xs) && count(x; init=2) === count(xs) + 2
+    @test count(NarrowArray{Bool,2,16}(JLArray(xs))) === count(xs)
+    @test sum(v -> Int(bits(v)), narrow) === sum(v -> Int(bits(v)), f4)
+    @test maximum(v -> bits(v), narrow) === maximum(bits, f4)
+    @test any(x) === any(xs) && all(x) === all(xs)
+    @test any(high, narrow) === any(high, f4)
+    @test Array(count(x; dims=2)) == count(xs; dims=2)
+    @test Array(extrema(v -> bits(v), narrow; dims=1)) == extrema(bits, f4; dims=1)
+    @test (x == NarrowArray{Bool}(JLArray(xs))) === true
+    @test (x == .!x) === false
+    @test (narrow == JLArray(f4)) === (JLArray(f4) == narrow) === true
+    @test isequal(narrow, NarrowArray{Float4_E2M1FN,2,4}(JLArray(f4)))
+
     # elements whose conversions go through raw bits
     w = uint24.(rand(rng, UInt32, 8, 2))
     wide = NarrowArray{JLUInt24}(JLArray(w))
