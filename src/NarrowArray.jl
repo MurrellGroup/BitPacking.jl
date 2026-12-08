@@ -210,7 +210,9 @@ Adapt.adapt_structure(to, arr::NarrowArray) = NarrowArray(Adapt.adapt(to, parent
 inner_size(arr::NarrowArray, i::Integer) = size(eltype(parent(arr)), i)
 inner_size(arr::NarrowArray{<:Any,N}) where N = ntuple(i -> inner_size(arr, i), Val(N))
 
-Base.size(arr::NarrowArray, i::Integer) = size(parent(arr), i) * size(eltype(parent(arr)), i)
+# `size(arr, d)` is Base's, `size(arr)[d]`: a method of its own would be more
+# specific than Base's for every array, and loading BitPacking would invalidate
+# code compiled for `size(x, d)` on arrays of types not known at compile time
 Base.size(arr::NarrowArray) = size(parent(arr)) .* inner_size(arr)
 
 # Chunks run along dimension 1, which holds a whole number of them, so the
@@ -364,6 +366,14 @@ array on the backend of `narr`.
 hides it; the equivalent in-place form is `dest .= expr` for a preallocated
 `NarrowArray{T}` destination. All forms use the default chunk length
 `pack_count(T)`, so the leading dimension must be a whole number of chunks.
+
+`Narrow(T).(x)` asks the broadcast style of `x`, as any broadcast does, and packs
+for array styles, on the CPU and on GPUs. An array type with a broadcast style
+of its own, such as a lazy or traced array, takes it over with one method,
+`Base.Broadcast.broadcasted(::ItsStyle, ::Narrow, x)`, which serves
+`Narrow(T).(x)` and a fused `Narrow(T).(f.(x))` alike. Without that method, a
+style that is not an array style receives the lazy `Broadcasted` of `Narrow(T)`
+in its `copy`. Base's own `DefaultArrayStyle` always packs.
 """
 struct Narrow{T} end
 

@@ -50,6 +50,25 @@ bits(x::Float4_E2M1FN) = reinterpret(UInt8, x)
 bits(x::Float6_E3M2FN) = reinterpret(UInt8, x)
 bits(x) = x
 
+# Vectors that broadcast with style `S`: one that is not an array style, and so
+# is lazy; an array style that takes `Narrow(T)` over; and Base's style, with a
+# method of Base's hook for any function, as FillArrays has for its arrays
+struct StyledVector{S} <: AbstractVector{Bool}
+    data::Vector{Bool}
+end
+Base.size(x::StyledVector) = size(x.data)
+Base.getindex(x::StyledVector, i::Int) = x.data[i]
+Base.BroadcastStyle(::Type{StyledVector{S}}) where S = S()
+
+struct LazyStyle <: Broadcast.BroadcastStyle end
+Base.copy(bc::Broadcast.Broadcasted{LazyStyle}) = bc
+
+struct TakeoverStyle <: Broadcast.AbstractArrayStyle{1} end
+Broadcast.broadcasted(::TakeoverStyle, ::Narrow{T}, x) where T = (:taken, T)
+
+const FillLike = StyledVector{Broadcast.DefaultArrayStyle{1}}
+Broadcast.broadcasted(::Broadcast.DefaultArrayStyle{1}, f, x::FillLike) = f.(x.data)
+
 @testset "BitPacking.jl" begin
     @testset "raw bits" begin
         # bits above a narrow type's width read as zero, and are ignored on the way in
@@ -187,6 +206,9 @@ bits(x) = x
 
         @test narrow isa NarrowVector{Bool}
         @test size(narrow) == (8,)
+        @test (size(narrow, 1), size(narrow, 2)) == (8, 1)
+        # Base's, which a method of BitPacking's would invalidate when loaded
+        @test which(size, Tuple{typeof(narrow), Int}).module === Base
         @test copy(narrow) == values
         @test contains(sprint(show, MIME("text/plain"), narrow), "8-element NarrowVector")
 
@@ -585,6 +607,20 @@ bits(x) = x
         fused = Narrow(Bool).(.!values)
         @test fused isa NarrowVector{Bool}
         @test copy(fused) == .!values
+
+        # it dispatches on the broadcast style of its argument: a style that is
+        # not an array style gets the lazy broadcast, and one method takes it
+        # over, for an array and a fused broadcast alike
+        lazy = Narrow(Bool).(.!StyledVector{LazyStyle}(values))
+        @test lazy isa Broadcast.Broadcasted{LazyStyle}
+        @test lazy.f === Narrow(Bool)
+        @test Narrow(Bool).(StyledVector{TakeoverStyle}(values)) === (:taken, Bool)
+        @test Narrow(Bool).(.!StyledVector{TakeoverStyle}(values)) === (:taken, Bool)
+        @test Narrow(Bool).(NarrowArray{Bool}(values)) == values
+        # Base's style packs without asking, where a method of the hook for any
+        # function would make asking ambiguous
+        @test Narrow(Bool).(FillLike(values)) isa NarrowVector{Bool}
+        @test Narrow(Bool).(FillLike(values)) == values
 
         # reinterpret(Narrow(T), bytes) views packed bytes without copying
         bytes = UInt8[0x55]
