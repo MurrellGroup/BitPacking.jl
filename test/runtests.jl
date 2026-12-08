@@ -28,11 +28,12 @@ if TEST_CUTILE
     # `functional`, `CuArray` and `@cuda` in the device tests) costs nothing.
     # JLArrays is for the main suite, which runs in this environment too.
     Pkg.add([PackageSpec(url="https://github.com/JuliaGPU/cuTile.jl", rev="main"),
-             PackageSpec(name="CUDACore"), PackageSpec(name="JLArrays")])
+             PackageSpec(name="CUDACore"), PackageSpec(name="JLArrays"), PackageSpec(name="FillArrays")])
 end
 
 using BitPacking
 using BitPacking: SVector
+using FillArrays
 using Random
 using Test
 
@@ -553,6 +554,14 @@ Broadcast.broadcasted(::Broadcast.DefaultArrayStyle{1}, f, x::FillLike) = f.(x.d
         @test (b == maybe) === missing
         @test any(x -> missing, b) === missing
         @test_throws TypeError any(x -> 1, b)
+        # FillArrays reduces any array and a fill, and with a NarrowArray first
+        # the fill is read as any array is
+        @test (b == Fill(true, 64, 5)) === (Fill(true, 64, 5) == b) === all(xs)
+        @test NarrowArray{Bool}(trues(64, 5)) == Fill(true, 64, 5) == NarrowArray{Bool}(trues(64, 5))
+        @test isequal(NarrowArray{Bool}(falses(64, 5)), Zeros{Bool}(64, 5))
+        @test (b == Fill(true, 64, 4)) === false
+        @test mapreduce(&, +, b, Fill(true, 64, 5)) === count(xs)
+        @test mapreduce((x, y) -> value(x) * y, +, narrow, Ones{Int}(64, 5); dims=1) == sum(value, f4; dims=1)
 
         # empty arrays and arrays of other shapes take Base's path
         empty = NarrowArray{Bool}(falses(0, 3))

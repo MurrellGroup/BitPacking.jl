@@ -88,6 +88,9 @@ uint24(x::UInt32) = Core.Intrinsics.trunc_int(JLUInt24, x)
     @test (x == .!x) === false
     @test (narrow == JLArray(f4)) === (JLArray(f4) == narrow) === true
     @test isequal(narrow, NarrowArray{Float4_E2M1FN,2,4}(JLArray(f4)))
+    # with fills, whose value is closed over rather than read on the backend
+    @test (x == Fill(true, size(xs))) === (Fill(true, size(xs)) == x) === all(xs)
+    @test mapreduce(&, +, x, Fill(true, size(xs))) === count(xs)
 
     # `map` as a broadcast, on the backend
     @test map(!, x) isa NarrowMatrix{Bool,8,<:JLArray}
