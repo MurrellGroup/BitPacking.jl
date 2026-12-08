@@ -29,8 +29,11 @@ Adapt.adapt_structure(to, m::FoldLanes) = FoldLanes(Adapt.adapt(to, m.f), Adapt.
 
 # `f` and `op` are type parameters, since Julia does not specialize on functions
 # that a method only passes on
-function Base.mapreduce(f::F, op::Op, A::NarrowArray, Bs::AbstractArray...;
-                        dims=:, init=NoInit()) where {F,Op}
+Base.mapreduce(f::F, op::Op, A::NarrowArray, Bs::AbstractArray...;
+               dims=:, init=NoInit()) where {F,Op} =
+    mapreduce_narrow(f, op, A, Bs, dims, init)
+
+function mapreduce_narrow(f::F, op::Op, A::NarrowArray, Bs::Tuple, dims, init) where {F,Op}
     # Base zips arrays of different shapes in iteration order, so they, and
     # empty arrays, which have no chunks, take its path, unpacked
     (isempty(A) || !same_axes(axes(A), Bs)) &&

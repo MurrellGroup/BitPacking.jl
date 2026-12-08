@@ -12,15 +12,18 @@ Republic = "27243419-9dde-4721-b67c-fd63626fea7f"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [weakdeps]
+FillArrays = "1a297f60-69ca-5386-bcde-b61e274b549b"
 cuDNN = "02a925ec-e4fe-4b08-9a7e-0d78e3d38ccd"
 cuTile = "0dea8319-8c4a-4662-a73d-20234d115b9a"
 
 [extensions]
+FillArraysExt = "FillArrays"
 cuDNNExt = "cuDNN"
 cuTileExt = "cuTile"
 
 [compat]
 Adapt = "4.6.1"
+FillArrays = "1"
 Republic = "2.2.0"
 StaticArrays = "1.9.18"
 cuDNN = "6.3"
