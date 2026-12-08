@@ -101,9 +101,29 @@ end
 end
 
 # `Narrow(T).(x)` packs the (fused) broadcast `x` into a new NarrowArray{T} on
-# the backend of `x`.
-function Broadcast.broadcasted(::Narrow{T}, x) where T
-    bc = Broadcast.instantiate(x isa Broadcasted ? x : Broadcast.broadcasted(identity, x))
+# the backend of `x`. It asks the broadcast style of `x` through Base's hook,
+# `broadcasted(style, Narrow(T), x)`, where it packs for array styles, which
+# make the chunks with `similar`. Another style takes `Narrow(T)` over with a
+# method `broadcasted(::ItsStyle, ::Narrow, x)`, which serves `x` and a fused
+# broadcast alike; a style that is not an array style and has no such method
+# gets the lazy `Broadcasted` of `Narrow(T)` in its `copy`, as Base gives it a
+# broadcast of any function. Base's own style packs without asking: it is no
+# other package's to take over, and FillArrays' methods of the hook for any
+# function and `DefaultArrayStyle` would make asking ambiguous.
+@inline function Broadcast.broadcasted(n::Narrow, x)
+    x′ = Broadcast.broadcastable(x)
+    return broadcasted_narrow(Broadcast.combine_styles(x′), n, x′)
+end
+
+broadcasted_narrow(style::Broadcast.DefaultArrayStyle, n::Narrow, x) = pack_broadcast(style, n, x)
+broadcasted_narrow(style::BroadcastStyle, n::Narrow, x) = Broadcast.broadcasted(style, n, x)
+
+const PackingStyle = Union{Broadcast.AbstractArrayStyle,NarrowStyle{<:Broadcast.AbstractArrayStyle}}
+
+Broadcast.broadcasted(style::PackingStyle, n::Narrow, x) = pack_broadcast(style, n, x)
+
+function pack_broadcast(style::BroadcastStyle, ::Narrow{T}, x) where T
+    bc = Broadcast.instantiate(x isa Broadcasted ? x : Broadcasted(style, identity, (x,)))
     dims = axes(bc)
     isempty(dims) &&
         throw(ArgumentError("a NarrowArray{$T} needs at least one dimension to chunk along"))
